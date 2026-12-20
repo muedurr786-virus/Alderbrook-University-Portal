@@ -1,0 +1,300 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'hridoynecit@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 5 &&
+        email.size() <= 150 &&
+        email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    // 3. Entity Validation Blueprints (no existing()/diff() inside helpers)
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['userId', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['userId', 'email', 'grantedAt']) &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        isValidEmail(data.email) &&
+        data.email == request.auth.token.email &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidAccount(data) {
+      return data.keys().hasAll([
+          'universityId', 'role', 'fullName', 'email', 'department',
+          'programOrTitle', 'officeOrYear', 'phone', 'bio', 'status',
+          'linkedUid', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'universityId', 'role', 'fullName', 'email', 'department',
+          'programOrTitle', 'officeOrYear', 'phone', 'bio', 'status',
+          'linkedUid', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.universityId is string &&
+        data.universityId.size() >= 12 &&
+        data.universityId.size() <= 14 &&
+        data.universityId.matches('^[A-Z]{3}-[0-9]{4}-[0-9]{3,5}$') &&
+        data.role in ['admin', 'student', 'teacher'] &&
+        data.fullName is string &&
+        data.fullName.size() >= 2 &&
+        data.fullName.size() <= 100 &&
+        isValidEmail(data.email) &&
+        data.department is string &&
+        data.department.size() >= 2 &&
+        data.department.size() <= 80 &&
+        data.programOrTitle is string &&
+        data.programOrTitle.size() <= 100 &&
+        data.officeOrYear is string &&
+        data.officeOrYear.size() <= 60 &&
+        data.phone is string &&
+        data.phone.size() <= 30 &&
+        data.bio is string &&
+        data.bio.size() <= 400 &&
+        data.status in ['active', 'inactive'] &&
+        data.linkedUid is string &&
+        data.linkedUid.size() <= 128 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBook(data) {
+      return data.keys().hasAll([
+          'isbn', 'title', 'author', 'category', 'publisher',
+          'publishedYear', 'shelfLocation', 'totalCopies', 'availableCopies',
+          'description', 'isCatalogItem', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'isbn', 'title', 'author', 'category', 'publisher',
+          'publishedYear', 'shelfLocation', 'totalCopies', 'availableCopies',
+          'description', 'isCatalogItem', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.isbn is string &&
+        data.isbn.size() >= 3 &&
+        data.isbn.size() <= 32 &&
+        data.isbn.matches('^[0-9Xx\\-]+$') &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 160 &&
+        data.author is string &&
+        data.author.size() >= 1 &&
+        data.author.size() <= 120 &&
+        data.category is string &&
+        data.category.size() >= 2 &&
+        data.category.size() <= 60 &&
+        data.publisher is string &&
+        data.publisher.size() <= 100 &&
+        data.publishedYear is int &&
+        data.publishedYear >= 1450 &&
+        data.publishedYear <= 2030 &&
+        data.shelfLocation is string &&
+        data.shelfLocation.size() >= 1 &&
+        data.shelfLocation.size() <= 40 &&
+        data.totalCopies is int &&
+        data.totalCopies >= 1 &&
+        data.totalCopies <= 500 &&
+        data.availableCopies is int &&
+        data.availableCopies >= 0 &&
+        data.availableCopies <= data.totalCopies &&
+        data.description is string &&
+        data.description.size() <= 600 &&
+        data.isCatalogItem == true &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStats(data) {
+      return data.keys().hasAll([
+          'totalStudents', 'totalTeachers', 'totalBooks',
+          'totalCopies', 'availableCopies', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'totalStudents', 'totalTeachers', 'totalBooks',
+          'totalCopies', 'availableCopies', 'updatedAt'
+        ]) &&
+        data.totalStudents is int && data.totalStudents >= 0 && data.totalStudents <= 100000 &&
+        data.totalTeachers is int && data.totalTeachers >= 0 && data.totalTeachers <= 100000 &&
+        data.totalBooks is int && data.totalBooks >= 0 && data.totalBooks <= 100000 &&
+        data.totalCopies is int && data.totalCopies >= 0 && data.totalCopies <= 1000000 &&
+        data.availableCopies is int && data.availableCopies >= 0 && data.availableCopies <= data.totalCopies &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Trusted Admin Registry (/admins/{userId})
+    match /admins/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrappedAdmin() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidAdminRecord(incoming()) &&
+        incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    // 5. University Accounts & Private PII Profiles (/accounts/{accountId})
+    match /accounts/{accountId} {
+      // PII Isolation: Only Admin or the matching owner (by linkedUid or verified email)
+      allow get: if isVerifiedUser() && isValidId(accountId) && (
+        isAdmin() ||
+        existing().linkedUid == request.auth.uid ||
+        existing().email == request.auth.token.email
+      );
+
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        resource.data.linkedUid == request.auth.uid ||
+        resource.data.email == request.auth.token.email
+      );
+
+      // Only Admin can create student, teacher, or admin IDs
+      allow create: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        isValidAccount(incoming()) &&
+        isAdmin() &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Action-Based Updates wrapped with isValidAccount
+      allow update: if isValidAccount(incoming()) && isVerifiedUser() && isValidId(accountId) && (
+        // Action 1: Admin full edit of non-immutable metadata
+        (
+          isAdmin() &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'universityId', 'role', 'fullName', 'email', 'department',
+            'programOrTitle', 'officeOrYear', 'phone', 'bio', 'status',
+            'linkedUid', 'updatedAt'
+          ])
+        ) ||
+        // Action 2: Student or Teacher editing own personal information only
+        (
+          existing().linkedUid == request.auth.uid &&
+          incoming().role == existing().role &&
+          incoming().universityId == existing().universityId &&
+          incoming().email == existing().email &&
+          incoming().status == existing().status &&
+          incoming().linkedUid == existing().linkedUid &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'department', 'programOrTitle',
+            'officeOrYear', 'phone', 'bio', 'updatedAt'
+          ])
+        ) ||
+        // Action 3: One-time account claim linking verified email to Firebase Auth UID
+        (
+          existing().email == request.auth.token.email &&
+          existing().linkedUid == '' &&
+          incoming().linkedUid == request.auth.uid &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt'])
+        )
+      );
+
+      // Only Admin can delete accounts (including own account); Students & Teachers cannot
+      allow delete: if isAdmin() && isValidId(accountId);
+    }
+
+    // 6. University Library Catalog (/books/{bookId})
+    match /books/{bookId} {
+      allow get: if isVerifiedUser() && isValidId(bookId);
+      allow list: if isVerifiedUser() && resource.data.isCatalogItem == true;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(bookId) &&
+        isValidBook(incoming()) &&
+        isAdmin() &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidBook(incoming()) &&
+        isVerifiedUser() &&
+        isValidId(bookId) &&
+        isAdmin() &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'isbn', 'title', 'author', 'category', 'publisher',
+          'publishedYear', 'shelfLocation', 'totalCopies', 'availableCopies',
+          'description', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(bookId);
+    }
+
+    // 7. Non-PII Campus Overview Stats (/stats/overview)
+    match /stats/{statId} {
+      allow get: if isVerifiedUser() && isValidId(statId) && statId == 'overview';
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(statId) &&
+        statId == 'overview' &&
+        isValidStats(incoming()) &&
+        isAdmin() &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidStats(incoming()) &&
+        isVerifiedUser() &&
+        isValidId(statId) &&
+        statId == 'overview' &&
+        isAdmin() &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalStudents', 'totalTeachers', 'totalBooks',
+          'totalCopies', 'availableCopies', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "Admin Record",
+      "description": "Trusted administrator marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "minLength": 5,
+          "maxLength": 150,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was recorded."
+        }
+      },
+      "required": ["userId", "email", "grantedAt"]
+    },
+    "UniversityAccount": {
+      "title": "University Account",
+      "description": "Institutional account record containing role assignment and private profile information for admins, teachers, and students.",
+      "type": "object",
+      "properties": {
+        "universityId": {
+          "type": "string",
+          "description": "Unique institutional ID such as STU-2026-001, TCH-2026-001, or ADM-2026-001.",
+          "minLength": 12,
+          "maxLength": 14,
+          "pattern": "^[A-Z]{3}-[0-9]{4}-[0-9]{3,5}$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Assigned institutional role controlling all permissions.",
+          "enum": ["admin", "student", "teacher"]
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Full display name of the account holder.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Institutional or Google login email address.",
+          "minLength": 5,
+          "maxLength": 150,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "department": {
+          "type": "string",
+          "description": "Academic department or administrative office.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "programOrTitle": {
+          "type": "string",
+          "description": "Degree program for students, academic rank for teachers, or office title for admins.",
+          "maxLength": 100
+        },
+        "officeOrYear": {
+          "type": "string",
+          "description": "Academic year for students or office location for faculty/admins.",
+          "maxLength": 60
+        },
+        "phone": {
+          "type": "string",
+          "description": "Contact phone number.",
+          "maxLength": 30
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short personal biography or academic focus.",
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "description": "Account activation status.",
+          "enum": ["active", "inactive"]
+        },
+        "linkedUid": {
+          "type": "string",
+          "description": "Linked Firebase Auth UID once the user signs in, or empty string if unclaimed.",
+          "maxLength": 128
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the admin who provisioned this account.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last modification."
+        }
+      },
+      "required": [
+        "universityId",
+        "role",
+        "fullName",
+        "email",
+        "department",
+        "programOrTitle",
+        "officeOrYear",
+        "phone",
+        "bio",
+        "status",
+        "linkedUid",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LibraryBook": {
+      "title": "Library Book",
+      "description": "Catalog record for a physical or reference volume in the university library.",
+      "type": "object",
+      "properties": {
+        "isbn": {
+          "type": "string",
+          "description": "ISBN-10 or ISBN-13 identifier.",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[0-9Xx\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Book title.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "author": {
+          "type": "string",
+          "description": "Primary author or authors.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Subject category.",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "publisher": {
+          "type": "string",
+          "description": "Publisher name.",
+          "maxLength": 100
+        },
+        "publishedYear": {
+          "type": "integer",
+          "description": "Year of publication (1450-2030)."
+        },
+        "shelfLocation": {
+          "type": "string",
+          "description": "Library stack and shelf code.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "totalCopies": {
+          "type": "integer",
+          "description": "Total inventory copies owned by the library."
+        },
+        "availableCopies": {
+          "type": "integer",
+          "description": "Copies currently available on shelf (0..totalCopies)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short synopsis or catalog notes.",
+          "maxLength": 600
+        },
+        "isCatalogItem": {
+          "type": "boolean",
+          "description": "Constant true marker used for scoped catalog queries."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the admin who added the book.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "isbn",
+        "title",
+        "author",
+        "category",
+        "publisher",
+        "publishedYear",
+        "shelfLocation",
+        "totalCopies",
+        "availableCopies",
+        "description",
+        "isCatalogItem",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CampusStats": {
+      "title": "Campus Stats",
+      "description": "Non-PII aggregate metrics displayed on dashboards for all authenticated university roles.",
+      "type": "object",
+      "properties": {
+        "totalStudents": {
+          "type": "integer",
+          "description": "Count of active student accounts."
+        },
+        "totalTeachers": {
+          "type": "integer",
+          "description": "Count of active teacher accounts."
+        },
+        "totalBooks": {
+          "type": "integer",
+          "description": "Count of distinct book titles in catalog."
+        },
+        "totalCopies": {
+          "type": "integer",
+          "description": "Total physical book copies."
+        },
+        "availableCopies": {
+          "type": "integer",
+          "description": "Available book copies."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last recalculation."
+        }
+      },
+      "required": [
+        "totalStudents",
+        "totalTeachers",
+        "totalBooks",
+        "totalCopies",
+        "availableCopies",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin lookup table keyed by Firebase Auth UID."
+    },
+    "/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/UniversityAccount" },
+      "description": "University ID registry and private PII profile records for admins, teachers, and students."
+    },
+    "/books/{bookId}": {
+      "schema": { "$ref": "#/entities/LibraryBook" },
+      "description": "University library catalog readable by verified members and mutable only by admins."
+    },
+    "/stats/overview": {
+      "schema": { "$ref": "#/entities/CampusStats" },
+      "description": "Non-PII aggregate campus statistics readable by verified members and updated by admins."
+    }
+  }
+}

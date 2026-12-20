@@ -1,0 +1,6 @@
+{
+  "name": "Alderbrook University Portal",
+  "description": "Role-based university management system for administrators, faculty, and students with ID provisioning, library catalog management, and profile administration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
