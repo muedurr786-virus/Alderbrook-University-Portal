@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
 interface ConfirmModalProps {
@@ -8,6 +9,7 @@ interface ConfirmModalProps {
   cancelLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  requireTypedText?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -20,10 +22,21 @@ export function ConfirmModal({
   cancelLabel = 'Cancel',
   destructive = false,
   busy = false,
+  requireTypedText,
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
+  const [typed, setTyped] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setTyped('');
+    }
+  }, [open]);
+
   if (!open) return null;
+
+  const isLocked = Boolean(requireTypedText && typed.trim() !== requireTypedText);
 
   return (
     <div
@@ -47,7 +60,29 @@ export function ConfirmModal({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <p className="text-sm text-slate-600 leading-relaxed mb-6">{description}</p>
+        <p className="text-sm text-slate-600 leading-relaxed mb-5">{description}</p>
+
+        {requireTypedText && (
+          <div className="mb-5">
+            <label
+              htmlFor="confirm-typed-input"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
+            >
+              Type <span className="font-mono font-semibold text-slate-900">{requireTypedText}</span> to confirm
+            </label>
+            <input
+              id="confirm-typed-input"
+              type="text"
+              autoComplete="off"
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              disabled={busy}
+              placeholder={requireTypedText}
+              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-[#B91C1C]"
+            />
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-3">
           <button
             type="button"
@@ -60,8 +95,8 @@ export function ConfirmModal({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={busy}
-            className={`px-4 py-2 text-sm font-medium text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+            disabled={busy || isLocked}
+            className={`px-4 py-2 text-sm font-medium text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               destructive
                 ? 'bg-[#B91C1C] hover:bg-[#991B1B]'
                 : 'bg-[#1E3A5F] hover:bg-[#162C49]'

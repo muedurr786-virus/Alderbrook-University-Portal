@@ -2,8 +2,10 @@ import { useState, type ReactNode } from 'react';
 import {
   BookOpen,
   LayoutDashboard,
+  LogIn,
   LogOut,
   Menu,
+  ShieldCheck,
   UserCircle,
   Users,
   X,
@@ -18,6 +20,7 @@ interface AppShellProps {
   realIsAdmin: boolean;
   effectiveRole: UserRole;
   onPreviewRoleChange: (role: UserRole) => void;
+  onShowLoginPage: () => void;
   onSignOut: () => void;
   headerAction?: ReactNode;
   children: ReactNode;
@@ -28,6 +31,7 @@ const PAGE_LABELS: Record<ActivePage, string> = {
   accounts: 'IDs & Accounts',
   books: 'Library Catalog',
   profile: 'My Profile',
+  security: 'Security & Audit',
 };
 
 export function AppShell({
@@ -37,6 +41,7 @@ export function AppShell({
   realIsAdmin,
   effectiveRole,
   onPreviewRoleChange,
+  onShowLoginPage,
   onSignOut,
   headerAction,
   children,
@@ -48,6 +53,7 @@ export function AppShell({
     { id: 'accounts', label: 'IDs & Accounts', icon: Users, show: effectiveRole === 'admin' },
     { id: 'books', label: 'Library Catalog', icon: BookOpen, show: true },
     { id: 'profile', label: 'My Profile', icon: UserCircle, show: true },
+    { id: 'security', label: 'Security & Audit', icon: ShieldCheck, show: effectiveRole === 'admin' },
   ];
 
   const handleNavClick = (page: ActivePage) => {
@@ -108,7 +114,7 @@ export function AppShell({
                   type="button"
                   onClick={() => {
                     onPreviewRoleChange(r);
-                    if (r !== 'admin' && activePage === 'accounts') {
+                    if (r !== 'admin' && (activePage === 'accounts' || activePage === 'security')) {
                       onNavigate('dashboard');
                     }
                   }}
@@ -139,14 +145,27 @@ export function AppShell({
             <span className="font-mono tabular-nums">{account.universityId}</span>
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onSignOut}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>Sign Out</span>
-        </button>
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => {
+              onShowLoginPage();
+              setMobileMenuOpen(false);
+            }}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Login Page</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Sign Out</span>
+          </button>
+        </div>
       </div>
     </div>
   );

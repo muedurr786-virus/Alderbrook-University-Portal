@@ -5,8 +5,15 @@ export const REGEX = {
   ID: /^[a-zA-Z0-9_\-]+$/,
   UNIVERSITY_ID: /^[A-Z]{3}-[0-9]{4}-[0-9]{3,5}$/,
   EMAIL: /^[^@\s]+@[^@\s]+\.[^@\s]+$/,
+  PHONE: /^[0-9+\-\s\(\)]+$/,
   ISBN: /^[0-9Xx\-]+$/,
+  AUDIT_ACTION: /^[a-z0-9_\-]+$/,
 };
+
+export function sanitizeText(value: string, maxLength: number, allowNewlines = false): string {
+  const pattern = allowNewlines ? /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g : /[\u0000-\u001F\u007F]/g;
+  return value.replace(pattern, '').trim().slice(0, maxLength);
+}
 
 export const LIMITS = {
   UNIVERSITY_ID_MIN: 12,
@@ -37,6 +44,8 @@ export const LIMITS = {
   BOOK_COPIES_MIN: 1,
   BOOK_COPIES_MAX: 500,
   BOOK_DESC_MAX: 600,
+  AUDIT_SUMMARY_MAX: 240,
+  AUDIT_ACTION_MAX: 64,
 };
 
 export const DEPARTMENTS = [
@@ -111,8 +120,12 @@ export function validateAccountInput(input: AccountFormInput): string | null {
   if (input.officeOrYear.trim().length > LIMITS.OFFICE_OR_YEAR_MAX) {
     return `Year or office must be ${LIMITS.OFFICE_OR_YEAR_MAX} characters or fewer.`;
   }
-  if (input.phone.trim().length > LIMITS.PHONE_MAX) {
+  const phone = input.phone.trim();
+  if (phone.length > LIMITS.PHONE_MAX) {
     return `Phone number must be ${LIMITS.PHONE_MAX} characters or fewer.`;
+  }
+  if (phone.length > 0 && !REGEX.PHONE.test(phone)) {
+    return 'Phone number may only contain digits, spaces, +, -, and parentheses.';
   }
   if (input.bio.trim().length > LIMITS.BIO_MAX) {
     return `Bio must be ${LIMITS.BIO_MAX} characters or fewer.`;
@@ -135,8 +148,12 @@ export function validateProfileEditInput(input: ProfileFormInput): string | null
   if (input.officeOrYear.trim().length > LIMITS.OFFICE_OR_YEAR_MAX) {
     return `Year or office must be ${LIMITS.OFFICE_OR_YEAR_MAX} characters or fewer.`;
   }
-  if (input.phone.trim().length > LIMITS.PHONE_MAX) {
+  const phone = input.phone.trim();
+  if (phone.length > LIMITS.PHONE_MAX) {
     return `Phone number must be ${LIMITS.PHONE_MAX} characters or fewer.`;
+  }
+  if (phone.length > 0 && !REGEX.PHONE.test(phone)) {
+    return 'Phone number may only contain digits, spaces, +, -, and parentheses.';
   }
   if (input.bio.trim().length > LIMITS.BIO_MAX) {
     return `Bio must be ${LIMITS.BIO_MAX} characters or fewer.`;

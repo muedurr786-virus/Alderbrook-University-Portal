@@ -46,6 +46,12 @@ service cloud.firestore {
         email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
     }
 
+    function isValidPhone(phone) {
+      return phone is string &&
+        phone.size() <= 30 &&
+        (phone.size() == 0 || phone.matches('^[0-9+\\-\\s\\(\\)]+$'));
+    }
+
     // 3. Entity Validation Blueprints (no existing()/diff() inside helpers)
     function isValidAdminRecord(data) {
       return data.keys().hasAll(['userId', 'email', 'grantedAt']) &&
@@ -84,8 +90,7 @@ service cloud.firestore {
         data.programOrTitle.size() <= 100 &&
         data.officeOrYear is string &&
         data.officeOrYear.size() <= 60 &&
-        data.phone is string &&
-        data.phone.size() <= 30 &&
+        isValidPhone(data.phone) &&
         data.bio is string &&
         data.bio.size() <= 400 &&
         data.status in ['active', 'inactive'] &&
@@ -159,6 +164,33 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorEmail', 'actorRole', 'category',
+          'action', 'targetId', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'actorUid', 'actorEmail', 'actorRole', 'category',
+          'action', 'targetId', 'summary', 'createdAt'
+        ]) &&
+        isValidId(data.actorUid) &&
+        data.actorUid == request.auth.uid &&
+        isValidEmail(data.actorEmail) &&
+        data.actorEmail == request.auth.token.email &&
+        data.actorRole in ['admin', 'student', 'teacher'] &&
+        data.category in ['account', 'book', 'profile', 'security'] &&
+        data.action is string &&
+        data.action.size() >= 2 &&
+        data.action.size() <= 64 &&
+        data.action.matches('^[a-z0-9_\\-]+$') &&
+        data.targetId is string &&
+        data.targetId.size() <= 128 &&
+        data.summary is string &&
+        data.summary.size() >= 2 &&
+        data.summary.size() <= 240 &&
+        data.createdAt is timestamp;
+    }
+
     // 4. Trusted Admin Registry (/admins/{userId})
     match /admins/{userId} {
       allow get: if isVerifiedUser() && isValidId(userId) && (userId == request.auth.uid || isAdmin());
@@ -210,8 +242,9 @@ service cloud.firestore {
             'linkedUid', 'updatedAt'
           ])
         ) ||
-        // Action 2: Student or Teacher editing own personal information only
+        // Action 2: Active Student or Teacher editing own personal information only
         (
+          existing().status == 'active' &&
           existing().linkedUid == request.auth.uid &&
           incoming().role == existing().role &&
           incoming().universityId == existing().universityId &&
@@ -226,10 +259,15 @@ service cloud.firestore {
             'officeOrYear', 'phone', 'bio', 'updatedAt'
           ])
         ) ||
-        // Action 3: One-time account claim linking verified email to Firebase Auth UID
+        // Action 3: One-time account claim linking verified email to Firebase Auth UID (active accounts only)
         (
+          existing().status == 'active' &&
           existing().email == request.auth.token.email &&
           existing().linkedUid == '' &&
+          incoming().role == existing().role &&
+          incoming().universityId == existing().universityId &&
+          incoming().email == existing().email &&
+          incoming().status == existing().status &&
           incoming().linkedUid == request.auth.uid &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
@@ -294,6 +332,29 @@ service cloud.firestore {
           'totalCopies', 'availableCopies', 'updatedAt'
         ]);
 
+      allow delete: if false;
+    }
+
+    // 8. Immutable Append-Only Security Audit Log (/auditLogs/{logId})
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+
+      // Admin can log any category; non-admin verified users can only log their own profile/security events
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().createdAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().actorRole != 'admin' &&
+            incoming().category in ['profile', 'security']
+          )
+        );
+
+      // Audit logs are strictly immutable — no edits or deletions allowed
+      allow update: if false;
       allow delete: if false;
     }
   }

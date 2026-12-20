@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Pencil, Plus, Search, Trash2, Users, X } from 'lucide-react';
+import { Pencil, Plus, Search, Trash2, Unlink, Users, X } from 'lucide-react';
 import type { AccountFormInput, UniversityAccount, UserRole } from '../types';
 import {
   DEPARTMENTS,
@@ -17,6 +17,7 @@ interface AccountsViewProps {
   onCreateAccount: (input: AccountFormInput) => Promise<void>;
   onUpdateAccount: (accountId: string, input: AccountFormInput) => Promise<void>;
   onDeleteAccount: (account: UniversityAccount) => Promise<void>;
+  onUnlinkAccount: (account: UniversityAccount) => Promise<void>;
 }
 
 const EMPTY_FORM = (existingIds: string[], role: UserRole = 'student'): AccountFormInput => ({
@@ -39,6 +40,7 @@ export function AccountsView({
   onCreateAccount,
   onUpdateAccount,
   onDeleteAccount,
+  onUnlinkAccount,
 }: AccountsViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
@@ -48,7 +50,9 @@ export function AccountsView({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<UniversityAccount | null>(null);
+  const [pendingUnlink, setPendingUnlink] = useState<UniversityAccount | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
 
   const existingIds = useMemo(() => accounts.map((a) => a.universityId), [accounts]);
 
@@ -165,6 +169,17 @@ export function AccountsView({
       setPendingDelete(null);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const confirmUnlink = async () => {
+    if (!pendingUnlink) return;
+    setUnlinking(true);
+    try {
+      await onUnlinkAccount(pendingUnlink);
+      setPendingUnlink(null);
+    } finally {
+      setUnlinking(false);
     }
   };
 
@@ -312,6 +327,17 @@ export function AccountsView({
                       </td>
                       <td className="py-3 px-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          {acc.linkedUid && !isSelf && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingUnlink(acc)}
+                              aria-label={`Unlink login for ${acc.fullName}`}
+                              title="Revoke linked Google sign-in"
+                              className="p-2 text-slate-500 hover:text-[#B45309] hover:bg-amber-50 rounded-md transition-colors cursor-pointer"
+                            >
+                              <Unlink className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openEditModal(acc)}
@@ -583,10 +609,26 @@ export function AccountsView({
             : ''
         }
         confirmLabel="Delete Account"
+        requireTypedText="DELETE"
         destructive
         busy={deleting}
         onConfirm={() => void confirmDelete()}
         onCancel={() => setPendingDelete(null)}
+      />
+
+      {/* Revoke Linked Login Confirmation */}
+      <ConfirmModal
+        open={pendingUnlink !== null}
+        title="Revoke linked sign-in?"
+        description={
+          pendingUnlink
+            ? `This will unlink the Google login currently attached to ${pendingUnlink.fullName} (${pendingUnlink.universityId}). They will need to re-verify their email on next login.`
+            : ''
+        }
+        confirmLabel="Revoke Link"
+        busy={unlinking}
+        onConfirm={() => void confirmUnlink()}
+        onCancel={() => setPendingUnlink(null)}
       />
     </div>
   );

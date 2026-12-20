@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import type {
   AccountFormInput,
   ActivePage,
+  AuditLogEntry,
   BookFormInput,
   CampusStats,
   LibraryBook,
@@ -17,11 +18,15 @@ import {
   deleteLibraryBook,
   deleteUniversityAccount,
   fetchAllAccounts,
+  fetchAuditLogs,
   fetchBooks,
   fetchCampusStats,
+  logAuditEvent,
+  reauthenticateCurrentUser,
   resolveUserSession,
   seedSampleUniversityRecords,
   syncCampusStats,
+  unlinkAccountUid,
   updateAccountAsAdmin,
   updateLibraryBook,
   updateOwnProfile,
@@ -29,11 +34,14 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignInView } from './components/SignInView';
 import { UnassignedAccountView } from './components/UnassignedAccountView';
+import { InactiveAccountView } from './components/InactiveAccountView';
+import { ConfirmModal } from './components/ConfirmModal';
 import { AppShell } from './components/AppShell';
 import { DashboardView } from './components/DashboardView';
 import { AccountsView } from './components/AccountsView';
 import { BooksView } from './components/BooksView';
 import { ProfileView } from './components/ProfileView';
+import { SecurityView } from './components/SecurityView';
 
 const EMPTY_STATS: CampusStats = {
   totalStudents: 0,
@@ -44,6 +52,9 @@ const EMPTY_STATS: CampusStats = {
   updatedAt: null,
 };
 
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+const IDLE_WARNING_MS = 60 * 1000;
+
 function PortalApp() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -52,15 +63,22 @@ function PortalApp() {
   const [currentAccount, setCurrentAccount] = useState<UniversityAccount | null>(null);
   const [accounts, setAccounts] = useState<UniversityAccount[]>([]);
   const [books, setBooks] = useState<LibraryBook[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [stats, setStats] = useState<CampusStats>(EMPTY_STATS);
   const [activePage, setActivePage] = useState<ActivePage>('dashboard');
   const [loadingSession, setLoadingSession] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
+  const [loadingAudit, setLoadingAudit] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [idleWarningOpen, setIdleWarningOpen] = useState(false);
+  const [showLoginPage, setShowLoginPage] = useState(false);
   const [runtimeError, setRuntimeError] = useState<Error | null>(null);
+
+  const warningTimerRef = useRef<number | null>(null);
+  const logoutTimerRef = useRef<number | null>(null);
 
   if (runtimeError) {
     throw runtimeError;
@@ -73,6 +91,18 @@ function PortalApp() {
     }, 3500);
   }, []);
 
+  const refreshAuditLogs = useCallback(async () => {
+    setLoadingAudit(true);
+    try {
+      const logs = await fetchAuditLogs();
+      setAuditLogs(logs);
+    } catch (err) {
+      console.warn('Could not refresh audit logs:', err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, []);
+
   const loadWorkspaceData = useCallback(async (isAdminUser: boolean) => {
     setLoadingData(true);
     try {
@@ -83,8 +113,12 @@ function PortalApp() {
       setBooks(loadedBooks);
 
       if (isAdminUser) {
-        const loadedAccounts = await fetchAllAccounts();
+        const [loadedAccounts, loadedLogs] = await Promise.all([
+          fetchAllAccounts(),
+          fetchAuditLogs().catch(() => [] as AuditLogEntry[]),
+        ]);
         setAccounts(loadedAccounts);
+        setAuditLogs(loadedLogs);
         const computed: CampusStats = {
           totalStudents: loadedAccounts.filter((a) => a.role === 'student').length,
           totalTeachers: loadedAccounts.filter((a) => a.role === 'teacher').length,
@@ -99,6 +133,7 @@ function PortalApp() {
         }
       } else {
         setAccounts([]);
+        setAuditLogs([]);
         setStats(
           loadedStats ?? {
             totalStudents: 0,
@@ -126,7 +161,7 @@ function PortalApp() {
         setRealIsAdmin(session.isAdminUser);
         setCurrentAccount(session.account);
         setPreviewRole(session.isAdminUser ? 'admin' : session.account?.role ?? 'student');
-        if (session.account) {
+        if (session.account && (session.account.status === 'active' || session.isAdminUser)) {
           await loadWorkspaceData(session.isAdminUser);
         }
       } catch (err) {
@@ -149,20 +184,77 @@ function PortalApp() {
         setCurrentAccount(null);
         setAccounts([]);
         setBooks([]);
+        setAuditLogs([]);
         setStats(EMPTY_STATS);
         setActivePage('dashboard');
         setPreviewRole('admin');
+        setIdleWarningOpen(false);
         setAuthReady(true);
       }
     });
     return unsubscribe;
   }, [bootstrapSession]);
 
+  const clearIdleTimers = useCallback(() => {
+    if (warningTimerRef.current !== null) {
+      window.clearTimeout(warningTimerRef.current);
+      warningTimerRef.current = null;
+    }
+    if (logoutTimerRef.current !== null) {
+      window.clearTimeout(logoutTimerRef.current);
+      logoutTimerRef.current = null;
+    }
+  }, []);
+
+  const resetIdleTimers = useCallback(() => {
+    clearIdleTimers();
+    setIdleWarningOpen(false);
+    if (!auth.currentUser) return;
+
+    warningTimerRef.current = window.setTimeout(() => {
+      setIdleWarningOpen(true);
+    }, IDLE_TIMEOUT_MS - IDLE_WARNING_MS);
+
+    logoutTimerRef.current = window.setTimeout(() => {
+      const role = realIsAdmin ? 'admin' : currentAccount?.role ?? 'student';
+      void logAuditEvent({
+        actorRole: role,
+        category: 'security',
+        action: 'idle_timeout_signout',
+        targetId: currentAccount?.universityId ?? '',
+        summary: 'Session automatically signed out after 15 minutes of inactivity.',
+      }).finally(() => {
+        void signOut(auth);
+      });
+    }, IDLE_TIMEOUT_MS);
+  }, [clearIdleTimers, currentAccount?.role, currentAccount?.universityId, realIsAdmin]);
+
+  useEffect(() => {
+    if (!firebaseUser) {
+      clearIdleTimers();
+      return;
+    }
+
+    resetIdleTimers();
+    const events: (keyof WindowEventMap)[] = ['pointerdown', 'keydown', 'scroll'];
+    const handleActivity = () => {
+      if (!idleWarningOpen) {
+        resetIdleTimers();
+      }
+    };
+    events.forEach((ev) => window.addEventListener(ev, handleActivity, { passive: true }));
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, handleActivity));
+      clearIdleTimers();
+    };
+  }, [firebaseUser, idleWarningOpen, resetIdleTimers, clearIdleTimers]);
+
   const handleSignIn = async () => {
     setSigningIn(true);
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
+      setShowLoginPage(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in was cancelled.';
       if (!msg.includes('popup-closed-by-user')) {
@@ -174,6 +266,8 @@ function PortalApp() {
   };
 
   const handleSignOut = async () => {
+    clearIdleTimers();
+    setIdleWarningOpen(false);
     await signOut(auth);
   };
 
@@ -188,7 +282,16 @@ function PortalApp() {
     setAccounts(updatedAccounts);
     const nextStats = await syncCampusStats(updatedAccounts, books);
     setStats(nextStats);
-    showToast(`Created ID ${input.universityId.trim().toUpperCase()}.`);
+    const idLabel = input.universityId.trim().toUpperCase();
+    await logAuditEvent({
+      actorRole: 'admin',
+      category: 'account',
+      action: 'create_account',
+      targetId: idLabel,
+      summary: `Created ${input.role} ID ${idLabel} for ${input.fullName.trim()}.`,
+    });
+    await refreshAuditLogs();
+    showToast(`Created ID ${idLabel}.`);
   };
 
   const handleUpdateAccount = async (accountId: string, input: AccountFormInput) => {
@@ -200,13 +303,49 @@ function PortalApp() {
     if (mine) setCurrentAccount(mine);
     const nextStats = await syncCampusStats(updatedAccounts, books);
     setStats(nextStats);
-    showToast(`Updated account ${input.universityId.trim().toUpperCase()}.`);
+    const idLabel = input.universityId.trim().toUpperCase();
+    await logAuditEvent({
+      actorRole: 'admin',
+      category: 'account',
+      action: 'update_account',
+      targetId: idLabel,
+      summary: `Updated account ${idLabel} (${input.status}, ${input.role}).`,
+    });
+    await refreshAuditLogs();
+    showToast(`Updated account ${idLabel}.`);
+  };
+
+  const handleUnlinkAccount = async (target: UniversityAccount) => {
+    if (!realIsAdmin) return;
+    await unlinkAccountUid(target.id);
+    const updatedAccounts = await fetchAllAccounts();
+    setAccounts(updatedAccounts);
+    await logAuditEvent({
+      actorRole: 'admin',
+      category: 'security',
+      action: 'unlink_google_login',
+      targetId: target.universityId,
+      summary: `Revoked linked Google login for ${target.fullName} (${target.universityId}).`,
+    });
+    await refreshAuditLogs();
+    showToast(`Revoked linked login for ${target.universityId}.`);
   };
 
   const handleDeleteAccount = async (target: UniversityAccount) => {
     if (!realIsAdmin) return;
+    const isSelf = target.id === currentAccount?.id;
+    if (isSelf) {
+      await reauthenticateCurrentUser();
+    }
+    await logAuditEvent({
+      actorRole: 'admin',
+      category: 'account',
+      action: isSelf ? 'delete_own_account' : 'delete_account',
+      targetId: target.universityId,
+      summary: `Deleted ${target.role} account ${target.fullName} (${target.universityId}).`,
+    });
     await deleteUniversityAccount(target.id);
-    if (target.id === currentAccount?.id) {
+    if (isSelf) {
       const remaining = accounts.filter((a) => a.id !== target.id);
       await syncCampusStats(remaining, books);
       await signOut(auth);
@@ -216,6 +355,7 @@ function PortalApp() {
     setAccounts(updatedAccounts);
     const nextStats = await syncCampusStats(updatedAccounts, books);
     setStats(nextStats);
+    await refreshAuditLogs();
     showToast(`Deleted account ${target.universityId}.`);
   };
 
@@ -235,6 +375,16 @@ function PortalApp() {
     if (realIsAdmin) {
       setAccounts((prev) => prev.map((a) => (a.id === updatedSelf.id ? updatedSelf : a)));
     }
+    await logAuditEvent({
+      actorRole: realIsAdmin ? 'admin' : currentAccount.role,
+      category: 'profile',
+      action: 'update_own_profile',
+      targetId: currentAccount.universityId,
+      summary: `Updated own personal profile information (${currentAccount.universityId}).`,
+    });
+    if (realIsAdmin) {
+      await refreshAuditLogs();
+    }
     showToast('Profile information saved.');
   };
 
@@ -250,6 +400,14 @@ function PortalApp() {
     setBooks(updatedBooks);
     const nextStats = await syncCampusStats(accounts, updatedBooks);
     setStats(nextStats);
+    await logAuditEvent({
+      actorRole: 'admin',
+      category: 'book',
+      action: 'add_book',
+      targetId: input.isbn.trim(),
+      summary: `Added book "${input.title.trim()}" (${input.totalCopies} copies).`,
+    });
+    await refreshAuditLogs();
     showToast(`Added "${input.title.trim()}" to catalog.`);
   };
 
@@ -260,6 +418,14 @@ function PortalApp() {
     setBooks(updatedBooks);
     const nextStats = await syncCampusStats(accounts, updatedBooks);
     setStats(nextStats);
+    await logAuditEvent({
+      actorRole: 'admin',
+      category: 'book',
+      action: 'update_book',
+      targetId: input.isbn.trim(),
+      summary: `Updated book "${input.title.trim()}" (${input.availableCopies}/${input.totalCopies} available).`,
+    });
+    await refreshAuditLogs();
     showToast(`Updated "${input.title.trim()}".`);
   };
 
@@ -270,6 +436,14 @@ function PortalApp() {
     setBooks(updatedBooks);
     const nextStats = await syncCampusStats(accounts, updatedBooks);
     setStats(nextStats);
+    await logAuditEvent({
+      actorRole: 'admin',
+      category: 'book',
+      action: 'delete_book',
+      targetId: book.isbn,
+      summary: `Deleted book "${book.title}" (ISBN ${book.isbn}) from catalog.`,
+    });
+    await refreshAuditLogs();
     showToast(`Deleted "${book.title}".`);
   };
 
@@ -286,6 +460,14 @@ function PortalApp() {
       setBooks(loadedBooks);
       const nextStats = await syncCampusStats(loadedAccounts, loadedBooks);
       setStats(nextStats);
+      await logAuditEvent({
+        actorRole: 'admin',
+        category: 'security',
+        action: 'load_sample_data',
+        targetId: 'seed-batch',
+        summary: 'Loaded 5 sample accounts and 5 sample library books.',
+      });
+      await refreshAuditLogs();
       showToast('Loaded sample students, teachers, and books.');
     } catch (err) {
       setRuntimeError(err instanceof Error ? err : new Error(String(err)));
@@ -315,6 +497,28 @@ function PortalApp() {
     );
   }
 
+  if (showLoginPage) {
+    return (
+      <SignInView
+        onSignIn={handleSignIn}
+        signingIn={signingIn}
+        errorMessage={authError}
+        signedInEmail={firebaseUser.email}
+        onReturnToPortal={() => setShowLoginPage(false)}
+      />
+    );
+  }
+
+  if (!firebaseUser.emailVerified) {
+    return (
+      <InactiveAccountView
+        reason="unverified"
+        email={firebaseUser.email ?? 'Unknown email'}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
   if (!currentAccount) {
     return (
       <UnassignedAccountView
@@ -322,6 +526,16 @@ function PortalApp() {
         onRetry={() => void bootstrapSession(firebaseUser)}
         onSignOut={() => void handleSignOut()}
         busy={loadingSession}
+      />
+    );
+  }
+
+  if (currentAccount.status === 'inactive' && !realIsAdmin) {
+    return (
+      <InactiveAccountView
+        reason="inactive"
+        email={currentAccount.email}
+        onSignOut={() => void handleSignOut()}
       />
     );
   }
@@ -353,6 +567,7 @@ function PortalApp() {
       realIsAdmin={realIsAdmin}
       effectiveRole={effectiveRole}
       onPreviewRoleChange={setPreviewRole}
+      onShowLoginPage={() => setShowLoginPage(true)}
       onSignOut={() => void handleSignOut()}
       headerAction={headerAction}
     >
@@ -364,6 +579,16 @@ function PortalApp() {
           {toast}
         </div>
       )}
+
+      <ConfirmModal
+        open={idleWarningOpen}
+        title="Session expiring soon"
+        description="You have been inactive for 14 minutes. For your security, you will be automatically signed out in 60 seconds."
+        confirmLabel="Stay Signed In"
+        cancelLabel="Sign Out Now"
+        onConfirm={resetIdleTimers}
+        onCancel={() => void handleSignOut()}
+      />
 
       {activePage === 'dashboard' && (
         <DashboardView
@@ -388,6 +613,7 @@ function PortalApp() {
           onCreateAccount={handleCreateAccount}
           onUpdateAccount={handleUpdateAccount}
           onDeleteAccount={handleDeleteAccount}
+          onUnlinkAccount={handleUnlinkAccount}
         />
       )}
 
@@ -409,6 +635,15 @@ function PortalApp() {
           realIsAdmin={realIsAdmin}
           onSaveProfile={handleSaveOwnProfile}
           onDeleteOwnAccount={handleDeleteOwnAccount}
+        />
+      )}
+
+      {activePage === 'security' && effectiveRole === 'admin' && realIsAdmin && (
+        <SecurityView
+          logs={auditLogs}
+          loading={loadingAudit}
+          adminEmail={firebaseUser.email ?? currentAccount.email}
+          onRefresh={refreshAuditLogs}
         />
       )}
     </AppShell>

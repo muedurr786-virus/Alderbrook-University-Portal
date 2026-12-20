@@ -266,6 +266,71 @@
         "availableCopies",
         "updatedAt"
       ]
+    },
+    "AuditLog": {
+      "title": "Audit Log Entry",
+      "description": "Append-only security and activity audit event recorded on account, book, and profile changes.",
+      "type": "object",
+      "properties": {
+        "actorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who performed the action.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email of the actor.",
+          "minLength": 5,
+          "maxLength": 150,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "actorRole": {
+          "type": "string",
+          "description": "Role of the actor at the time of the action.",
+          "enum": ["admin", "student", "teacher"]
+        },
+        "category": {
+          "type": "string",
+          "description": "Action category for filtering.",
+          "enum": ["account", "book", "profile", "security"]
+        },
+        "action": {
+          "type": "string",
+          "description": "Short action code describing the event.",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "targetId": {
+          "type": "string",
+          "description": "Affected document or university ID.",
+          "maxLength": 128
+        },
+        "summary": {
+          "type": "string",
+          "description": "Plain-language summary of what changed.",
+          "minLength": 2,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp of the event."
+        }
+      },
+      "required": [
+        "actorUid",
+        "actorEmail",
+        "actorRole",
+        "category",
+        "action",
+        "targetId",
+        "summary",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -284,6 +349,10 @@
     "/stats/overview": {
       "schema": { "$ref": "#/entities/CampusStats" },
       "description": "Non-PII aggregate campus statistics readable by verified members and updated by admins."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only security and activity audit log readable only by admins."
     }
   }
 }

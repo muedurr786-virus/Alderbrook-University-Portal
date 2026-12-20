@@ -74,8 +74,16 @@ export function ProfileView({
 
   const handleConfirmDeleteOwn = async () => {
     setDeleting(true);
+    setError(null);
     try {
       await onDeleteOwnAccount();
+      setDeleteOpen(false);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Re-authentication is required before deleting your account.'
+      );
       setDeleteOpen(false);
     } finally {
       setDeleting(false);
@@ -300,8 +308,9 @@ export function ProfileView({
       <ConfirmModal
         open={deleteOpen}
         title="Delete your own account?"
-        description={`This will permanently remove your administrator record (${account.universityId}) from the university registry and sign you out.`}
-        confirmLabel="Delete My Account"
+        description={`This will permanently remove your administrator record (${account.universityId}) from the university registry. You will be asked to re-verify your Google login and signed out immediately.`}
+        confirmLabel="Verify & Delete Account"
+        requireTypedText="DELETE"
         destructive
         busy={deleting}
         onConfirm={() => void handleConfirmDeleteOwn()}

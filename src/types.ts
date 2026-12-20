@@ -2,7 +2,20 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'admin' | 'student' | 'teacher';
 export type AccountStatus = 'active' | 'inactive';
-export type ActivePage = 'dashboard' | 'accounts' | 'books' | 'profile';
+export type ActivePage = 'dashboard' | 'accounts' | 'books' | 'profile' | 'security';
+export type AuditCategory = 'account' | 'book' | 'profile' | 'security';
+
+export interface AuditLogEntry {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: UserRole;
+  category: AuditCategory;
+  action: string;
+  targetId: string;
+  summary: string;
+  createdAt: Timestamp | null;
+}
 
 export interface UniversityAccount {
   id: string;

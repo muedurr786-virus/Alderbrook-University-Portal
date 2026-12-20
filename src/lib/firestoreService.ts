@@ -1,4 +1,4 @@
-import type { User } from 'firebase/auth';
+import { reauthenticateWithPopup, type User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -15,23 +16,29 @@ import {
 } from 'firebase/firestore';
 import type {
   AccountFormInput,
+  AuditCategory,
+  AuditLogEntry,
   BookFormInput,
   CampusStats,
   LibraryBook,
   ProfileFormInput,
   UniversityAccount,
+  UserRole,
 } from '../types';
 import {
+  auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
   db,
+  googleProvider,
   handleFirestoreError,
   OperationType,
 } from './firebase';
-import { LIMITS, sanitizeDocId } from './validation';
+import { LIMITS, sanitizeDocId, sanitizeText } from './validation';
 
 const ACCOUNTS_COL = 'accounts';
 const ADMINS_COL = 'admins';
 const BOOKS_COL = 'books';
+const AUDIT_COL = 'auditLogs';
 const STATS_DOC_PATH = 'stats/overview';
 
 function mapAccount(id: string, data: Record<string, unknown>): UniversityAccount {
@@ -74,6 +81,75 @@ function mapBook(id: string, data: Record<string, unknown>): LibraryBook {
   };
 }
 
+function mapAuditLog(id: string, data: Record<string, unknown>): AuditLogEntry {
+  return {
+    id,
+    actorUid: String(data.actorUid ?? ''),
+    actorEmail: String(data.actorEmail ?? ''),
+    actorRole: (data.actorRole as UserRole) ?? 'student',
+    category: (data.category as AuditCategory) ?? 'security',
+    action: String(data.action ?? ''),
+    targetId: String(data.targetId ?? ''),
+    summary: String(data.summary ?? ''),
+    createdAt: (data.createdAt as AuditLogEntry['createdAt']) ?? null,
+  };
+}
+
+export async function reauthenticateCurrentUser(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  await reauthenticateWithPopup(user, googleProvider);
+  return true;
+}
+
+export async function logAuditEvent(params: {
+  actorRole: UserRole;
+  category: AuditCategory;
+  action: string;
+  targetId: string;
+  summary: string;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email || !user.emailVerified) return;
+
+  const logId = sanitizeDocId(`log-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+  const cleanAction = params.action
+    .toLowerCase()
+    .replace(/[^a-z0-9_\-]/g, '_')
+    .slice(0, LIMITS.AUDIT_ACTION_MAX);
+
+  const payload = {
+    actorUid: user.uid,
+    actorEmail: user.email.toLowerCase().slice(0, LIMITS.EMAIL_MAX),
+    actorRole: params.actorRole,
+    category: params.category,
+    action: cleanAction.length >= 2 ? cleanAction : 'event',
+    targetId: sanitizeText(params.targetId, 128),
+    summary: sanitizeText(params.summary, LIMITS.AUDIT_SUMMARY_MAX),
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, AUDIT_COL, logId), payload);
+  } catch (error) {
+    console.warn('Audit log write skipped:', error instanceof Error ? error.message : String(error));
+  }
+}
+
+export async function fetchAuditLogs(): Promise<AuditLogEntry[]> {
+  try {
+    const q = query(
+      collection(db, AUDIT_COL),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapAuditLog(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, AUDIT_COL);
+  }
+}
+
 /**
  * Resolves the signed-in user's institutional account and admin privilege status.
  * Automatically bootstraps the designated admin email on first sign-in.
@@ -82,6 +158,10 @@ export async function resolveUserSession(user: User): Promise<{
   isAdminUser: boolean;
   account: UniversityAccount | null;
 }> {
+  if (!user.emailVerified) {
+    return { isAdminUser: false, account: null };
+  }
+
   const email = (user.email ?? '').toLowerCase();
   const isBootstrapped = Boolean(user.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL);
 
@@ -95,7 +175,6 @@ export async function resolveUserSession(user: User): Promise<{
       handleFirestoreError(error, OperationType.GET, `${ADMINS_COL}/${user.uid}`);
     }
   } else {
-    // Ensure /admins/{uid} marker document exists for the bootstrapped admin
     try {
       const adminRef = doc(db, ADMINS_COL, user.uid);
       const adminSnap = await getDoc(adminRef);
@@ -140,7 +219,8 @@ export async function resolveUserSession(user: User): Promise<{
       if (!emailSnap.empty) {
         const docSnap = emailSnap.docs[0];
         const candidate = mapAccount(docSnap.id, docSnap.data());
-        if (!candidate.linkedUid) {
+        // Only auto-link active accounts; inactive accounts remain blocked
+        if (!candidate.linkedUid && candidate.status === 'active') {
           await updateDoc(doc(db, ACCOUNTS_COL, docSnap.id), {
             linkedUid: user.uid,
             updatedAt: serverTimestamp(),
@@ -157,9 +237,10 @@ export async function resolveUserSession(user: User): Promise<{
   // If bootstrapped admin has no account document yet, create their ADM record
   if (!foundAccount && isBootstrapped) {
     const adminDocId = sanitizeDocId(`ADM-${user.uid.slice(0, 20)}`);
-    const displayName = (user.displayName ?? 'University Administrator')
-      .trim()
-      .slice(0, LIMITS.FULL_NAME_MAX);
+    const displayName = sanitizeText(
+      user.displayName ?? 'University Administrator',
+      LIMITS.FULL_NAME_MAX
+    );
     const payload = {
       universityId: `ADM-${new Date().getFullYear()}-001`,
       role: 'admin' as const,
@@ -274,17 +355,18 @@ export async function createUniversityAccount(
   input: AccountFormInput,
   adminUid: string
 ): Promise<UniversityAccount> {
-  const docId = sanitizeDocId(`${input.universityId.trim().toUpperCase()}-${Date.now().toString(36)}`);
+  const normalizedId = sanitizeText(input.universityId.toUpperCase(), LIMITS.UNIVERSITY_ID_MAX);
+  const docId = sanitizeDocId(`${normalizedId}-${Date.now().toString(36)}`);
   const payload = {
-    universityId: input.universityId.trim().toUpperCase(),
+    universityId: normalizedId,
     role: input.role,
-    fullName: input.fullName.trim().slice(0, LIMITS.FULL_NAME_MAX),
-    email: input.email.trim().toLowerCase().slice(0, LIMITS.EMAIL_MAX),
-    department: input.department.trim().slice(0, LIMITS.DEPARTMENT_MAX),
-    programOrTitle: input.programOrTitle.trim().slice(0, LIMITS.PROGRAM_OR_TITLE_MAX),
-    officeOrYear: input.officeOrYear.trim().slice(0, LIMITS.OFFICE_OR_YEAR_MAX),
-    phone: input.phone.trim().slice(0, LIMITS.PHONE_MAX),
-    bio: input.bio.trim().slice(0, LIMITS.BIO_MAX),
+    fullName: sanitizeText(input.fullName, LIMITS.FULL_NAME_MAX),
+    email: sanitizeText(input.email.toLowerCase(), LIMITS.EMAIL_MAX),
+    department: sanitizeText(input.department, LIMITS.DEPARTMENT_MAX),
+    programOrTitle: sanitizeText(input.programOrTitle, LIMITS.PROGRAM_OR_TITLE_MAX),
+    officeOrYear: sanitizeText(input.officeOrYear, LIMITS.OFFICE_OR_YEAR_MAX),
+    phone: sanitizeText(input.phone, LIMITS.PHONE_MAX),
+    bio: sanitizeText(input.bio, LIMITS.BIO_MAX, true),
     status: input.status,
     linkedUid: '',
     createdBy: adminUid,
@@ -306,15 +388,15 @@ export async function updateAccountAsAdmin(
   input: AccountFormInput
 ): Promise<void> {
   const payload = {
-    universityId: input.universityId.trim().toUpperCase(),
+    universityId: sanitizeText(input.universityId.toUpperCase(), LIMITS.UNIVERSITY_ID_MAX),
     role: input.role,
-    fullName: input.fullName.trim().slice(0, LIMITS.FULL_NAME_MAX),
-    email: input.email.trim().toLowerCase().slice(0, LIMITS.EMAIL_MAX),
-    department: input.department.trim().slice(0, LIMITS.DEPARTMENT_MAX),
-    programOrTitle: input.programOrTitle.trim().slice(0, LIMITS.PROGRAM_OR_TITLE_MAX),
-    officeOrYear: input.officeOrYear.trim().slice(0, LIMITS.OFFICE_OR_YEAR_MAX),
-    phone: input.phone.trim().slice(0, LIMITS.PHONE_MAX),
-    bio: input.bio.trim().slice(0, LIMITS.BIO_MAX),
+    fullName: sanitizeText(input.fullName, LIMITS.FULL_NAME_MAX),
+    email: sanitizeText(input.email.toLowerCase(), LIMITS.EMAIL_MAX),
+    department: sanitizeText(input.department, LIMITS.DEPARTMENT_MAX),
+    programOrTitle: sanitizeText(input.programOrTitle, LIMITS.PROGRAM_OR_TITLE_MAX),
+    officeOrYear: sanitizeText(input.officeOrYear, LIMITS.OFFICE_OR_YEAR_MAX),
+    phone: sanitizeText(input.phone, LIMITS.PHONE_MAX),
+    bio: sanitizeText(input.bio, LIMITS.BIO_MAX, true),
     status: input.status,
     updatedAt: serverTimestamp(),
   };
@@ -325,17 +407,28 @@ export async function updateAccountAsAdmin(
   }
 }
 
+export async function unlinkAccountUid(accountId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, ACCOUNTS_COL, accountId), {
+      linkedUid: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${ACCOUNTS_COL}/${accountId}`);
+  }
+}
+
 export async function updateOwnProfile(
   accountId: string,
   input: ProfileFormInput
 ): Promise<void> {
   const payload = {
-    fullName: input.fullName.trim().slice(0, LIMITS.FULL_NAME_MAX),
-    department: input.department.trim().slice(0, LIMITS.DEPARTMENT_MAX),
-    programOrTitle: input.programOrTitle.trim().slice(0, LIMITS.PROGRAM_OR_TITLE_MAX),
-    officeOrYear: input.officeOrYear.trim().slice(0, LIMITS.OFFICE_OR_YEAR_MAX),
-    phone: input.phone.trim().slice(0, LIMITS.PHONE_MAX),
-    bio: input.bio.trim().slice(0, LIMITS.BIO_MAX),
+    fullName: sanitizeText(input.fullName, LIMITS.FULL_NAME_MAX),
+    department: sanitizeText(input.department, LIMITS.DEPARTMENT_MAX),
+    programOrTitle: sanitizeText(input.programOrTitle, LIMITS.PROGRAM_OR_TITLE_MAX),
+    officeOrYear: sanitizeText(input.officeOrYear, LIMITS.OFFICE_OR_YEAR_MAX),
+    phone: sanitizeText(input.phone, LIMITS.PHONE_MAX),
+    bio: sanitizeText(input.bio, LIMITS.BIO_MAX, true),
     updatedAt: serverTimestamp(),
   };
   try {
@@ -357,18 +450,19 @@ export async function createLibraryBook(
   input: BookFormInput,
   adminUid: string
 ): Promise<LibraryBook> {
-  const docId = sanitizeDocId(`book-${input.isbn.trim()}-${Date.now().toString(36)}`);
+  const cleanIsbn = sanitizeText(input.isbn, LIMITS.ISBN_MAX);
+  const docId = sanitizeDocId(`book-${cleanIsbn}-${Date.now().toString(36)}`);
   const payload = {
-    isbn: input.isbn.trim().slice(0, LIMITS.ISBN_MAX),
-    title: input.title.trim().slice(0, LIMITS.BOOK_TITLE_MAX),
-    author: input.author.trim().slice(0, LIMITS.BOOK_AUTHOR_MAX),
-    category: input.category.trim().slice(0, LIMITS.BOOK_CATEGORY_MAX),
-    publisher: input.publisher.trim().slice(0, LIMITS.BOOK_PUBLISHER_MAX),
+    isbn: cleanIsbn,
+    title: sanitizeText(input.title, LIMITS.BOOK_TITLE_MAX),
+    author: sanitizeText(input.author, LIMITS.BOOK_AUTHOR_MAX),
+    category: sanitizeText(input.category, LIMITS.BOOK_CATEGORY_MAX),
+    publisher: sanitizeText(input.publisher, LIMITS.BOOK_PUBLISHER_MAX),
     publishedYear: Math.trunc(input.publishedYear),
-    shelfLocation: input.shelfLocation.trim().slice(0, LIMITS.BOOK_SHELF_MAX),
+    shelfLocation: sanitizeText(input.shelfLocation, LIMITS.BOOK_SHELF_MAX),
     totalCopies: Math.trunc(input.totalCopies),
     availableCopies: Math.trunc(input.availableCopies),
-    description: input.description.trim().slice(0, LIMITS.BOOK_DESC_MAX),
+    description: sanitizeText(input.description, LIMITS.BOOK_DESC_MAX, true),
     isCatalogItem: true as const,
     createdBy: adminUid,
     createdAt: serverTimestamp(),
@@ -388,16 +482,16 @@ export async function updateLibraryBook(
   input: BookFormInput
 ): Promise<void> {
   const payload = {
-    isbn: input.isbn.trim().slice(0, LIMITS.ISBN_MAX),
-    title: input.title.trim().slice(0, LIMITS.BOOK_TITLE_MAX),
-    author: input.author.trim().slice(0, LIMITS.BOOK_AUTHOR_MAX),
-    category: input.category.trim().slice(0, LIMITS.BOOK_CATEGORY_MAX),
-    publisher: input.publisher.trim().slice(0, LIMITS.BOOK_PUBLISHER_MAX),
+    isbn: sanitizeText(input.isbn, LIMITS.ISBN_MAX),
+    title: sanitizeText(input.title, LIMITS.BOOK_TITLE_MAX),
+    author: sanitizeText(input.author, LIMITS.BOOK_AUTHOR_MAX),
+    category: sanitizeText(input.category, LIMITS.BOOK_CATEGORY_MAX),
+    publisher: sanitizeText(input.publisher, LIMITS.BOOK_PUBLISHER_MAX),
     publishedYear: Math.trunc(input.publishedYear),
-    shelfLocation: input.shelfLocation.trim().slice(0, LIMITS.BOOK_SHELF_MAX),
+    shelfLocation: sanitizeText(input.shelfLocation, LIMITS.BOOK_SHELF_MAX),
     totalCopies: Math.trunc(input.totalCopies),
     availableCopies: Math.trunc(input.availableCopies),
-    description: input.description.trim().slice(0, LIMITS.BOOK_DESC_MAX),
+    description: sanitizeText(input.description, LIMITS.BOOK_DESC_MAX, true),
     updatedAt: serverTimestamp(),
   };
   try {
